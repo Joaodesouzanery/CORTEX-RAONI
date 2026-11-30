@@ -80,9 +80,14 @@ async function probe(label, base) {
   }
 }
 
-async function sb(path) {
+async function sb(path, { estimated = false } = {}) {
+  // `count=exact` força o Postgres a contar a mais, mesmo com índice; para um
+  // aviso de limiar (MAX_PENDING_LINKS), a estimativa do planejador basta e
+  // não depende de o índice certo existir — foi o que travou em produção em
+  // 18/11 e seguia travado em 30/11, mesmo com a 062 colada (ver a checagem
+  // de "links pendentes" abaixo).
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, Prefer: 'count=exact' },
+    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, Prefer: `count=${estimated ? 'estimated' : 'exact'}` },
     signal: AbortSignal.timeout(20_000),
   })
   if (!res.ok) throw new Error(`Supabase ${path.split('?')[0]}: HTTP ${res.status}`)
@@ -110,8 +115,16 @@ async function checkDatabase() {
     const { rows: stale, count: staleCount } = await sb(`sources?select=name&active=eq.true&or=(last_success_at.is.null,last_success_at.lt.${staleSince})&order=name&limit=20`)
     if (staleCount) add('warning', 'fontes', `${staleCount} fonte(s) ativa(s) sem item novo há mais de ${STALE_SOURCE_HOURS}h`, stale.map((row) => row.name).join(', '))
 
-    const { count: pending } = await sb('articles?select=id&url=like.https://news.google.com/*&resolved_url=is.null&resolve_attempts=lt.3&limit=1')
-    if (pending > MAX_PENDING_LINKS) add('warning', 'links', `${pending} links do Google News sem URL real`)
+    // Em try/catch próprio: é um aviso de limiar, não motivo para o vigia
+    // inteiro virar "crítico — banco" quando fetch_runs e sources acima já
+    // responderam bem. Ficou vermelho em produção de 18/11 a 30/11 com
+    // `count=exact`; `estimated` não depende do índice certo existir.
+    try {
+      const { count: pending } = await sb('articles?select=id&url=like.https://news.google.com/*&resolved_url=is.null&resolve_attempts=lt.3&limit=1', { estimated: true })
+      if (pending > MAX_PENDING_LINKS) add('warning', 'links', `${pending} links do Google News sem URL real`)
+    } catch (error) {
+      add('warning', 'links', 'Não consegui contar os links pendentes do Google News', error.message)
+    }
   } catch (error) {
     add('critical', 'banco', 'Não consegui consultar o Supabase', error.message)
   }
