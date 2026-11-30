@@ -1,0 +1,15 @@
+-- A 062 criou a função relevant_article_ids mas esqueceu o aviso ao
+-- PostgREST — toda migration de 050 em diante termina com
+-- NOTIFY pgrst, 'reload schema', e a 062 ficou sem essa linha.
+--
+-- Consequência em produção (print do dono, 30/11, 12 dias depois da 062
+-- aplicada): a tela de Notícias sem cliente selecionado parou de vez —
+-- "Could not find the function public.relevant_article_ids(...) in the
+-- schema cache". A função existe no Postgres (é só rodar
+-- `\df relevant_article_ids` ou chamá-la direto em SQL), mas o cache do
+-- PostgREST nunca foi recarregado para incluí-la, e isso não se resolve
+-- sozinho com o tempo. Pior que o timeout que a 062 veio corrigir: antes
+-- a tela carregava devagar; depois da 062 sem reload, não carrega nada.
+--
+-- Esta migration não cria nem altera nada — só manda o aviso que faltou.
+NOTIFY pgrst, 'reload schema';
