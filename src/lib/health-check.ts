@@ -16,11 +16,12 @@ const RPC_CHECKS: Array<{ name: string; buildArgs: () => Record<string, unknown>
   // o mesmo que a tela.
   { name: 'dashboard_client_counts', buildArgs: () => { const start = new Date(Date.now() - 86_400_000).toISOString(); return { p_start: start, p_previous_start: start } } },
   { name: 'news_hero_counts', buildArgs: () => ({ p_start: new Date(Date.now() - 86_400_000).toISOString() }) },
-  // 062: sem esta função, a lista de notícias sem cliente volta ao JOIN que
-  // deu "canceling statement due to statement timeout" em 17/11. Tipagem
-  // própria (não timestamp em todo argumento, como os dois acima) —
-  // precisa de args explícitos, não do substituto genérico abaixo.
-  { name: 'relevant_article_ids', buildArgs: () => ({ p_cutoff: new Date(Date.now() - 86_400_000).toISOString(), p_before: null, p_statuses: ['confirmado'], p_cita_cliente: null, p_limit: 1, p_offset: 0 }) },
+  // NÃO inclua relevant_article_ids (062) aqui: o PostgREST deste projeto
+  // nunca reconheceu essa função em produção (30/11-01/12), mesmo depois do
+  // NOTIFY pgrst da 063 — "Could not find the function ... in the schema
+  // cache", persistente. src/app/api/articles/route.ts parou de depender
+  // dela (varredura por página, só REST padrão); listar a função aqui só
+  // criaria um alarme vermelho permanente por algo que o app não usa mais.
 ]
 /** Dia útil sem nenhuma matéria citando o cliente indica coleta furada, não silêncio da imprensa. */
 const CLIENT_SILENCE_HOURS = 30
