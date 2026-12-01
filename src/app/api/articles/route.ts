@@ -216,25 +216,59 @@ export async function GET(req: Request) {
     // PostgREST monta isso como articles!inner(article_client_tags!inner(...))
     // — um JOIN que materializa o cruzamento de TODOS os clientes antes do
     // ORDER BY/LIMIT. Com o catch-up de 17/11 (1627 matérias de uma vez) isso
-    // deu "canceling statement due to statement timeout". A migration 062
-    // reescreve a mesma pergunta como EXISTS, via RPC: o planejador varre
-    // articles por published_at (índice já existente) e só sonda
-    // article_client_tags por artigo (índice article_id-líder, 025) — nested
-    // loop indexado, não JOIN sobre o acervo inteiro. Busca/fonte continuam
-    // pelo caminho antigo: reduzem tanto a linha que não é o caso que estourou.
+    // deu "canceling statement due to statement timeout".
+    //
+    // A 062 tentou resolver com uma função SQL (RPC relevant_article_ids).
+    // Em produção, de 30/11 a 01/12, o PostgREST nunca reconheceu a função —
+    // "Could not find the function ... in the schema cache" — mesmo depois
+    // do NOTIFY pgrst da 063. Não dá pra confirmar daqui se o cache recarrega
+    // de verdade neste projeto (sem acesso ao Supabase real desta sessão), e
+    // o dono já tentou duas vezes. Em vez de depender disso, a página é
+    // montada só com operações REST padrão (sem função nenhuma): varre
+    // articles por published_at em lotes pequenos (usa o índice existente de
+    // published_at) e, por lote, sonda article_client_tags por article_id
+    // (índice article_id-líder, 025) — o mesmo "nested loop indexado em vez
+    // de JOIN" da ideia original, só que sem depender do cache de schema.
     if (relevantOnly && !searchPattern && !sourceId) {
       const statuses = ['confirmado', 'candidato', 'revisao']
       const citaCliente = directOnly ? true : sectorOnly ? false : null
-      const { data: ids, error: idsError } = await supabase.rpc('relevant_article_ids', {
-        p_cutoff: cutoff,
-        p_before: publishedBefore || null,
-        p_statuses: statuses,
-        p_cita_cliente: citaCliente,
-        p_limit: limit,
-        p_offset: offset,
-      })
-      if (idsError) return NextResponse.json({ error: idsError.message }, { status: 500 })
-      const orderedIds = ((ids || []) as Array<{ id: string }>).map((row) => row.id)
+      const SCAN_PAGE = 200
+      // 20 lotes × 200 = 4000 artigos no pior caso. `revisao` é o fallback de
+      // setor (Fase 21): numa janela de 30 dias a correspondência é comum, e
+      // isso raramente passa de 1-2 lotes na prática.
+      const SCAN_CAP = 20
+      const matched: Array<{ id: string }> = []
+      for (let page = 0; page < SCAN_CAP && matched.length < offset + limit; page++) {
+        let pageQuery = supabase
+          .from('articles')
+          .select('id, published_at')
+          .order('published_at', { ascending: false, nullsFirst: false })
+          .range(page * SCAN_PAGE, page * SCAN_PAGE + SCAN_PAGE - 1)
+        if (cutoff) pageQuery = pageQuery.gte('published_at', cutoff)
+        if (publishedBefore) pageQuery = pageQuery.lte('published_at', publishedBefore)
+        const { data: pageArticles, error: pageError } = await pageQuery
+        if (pageError) return NextResponse.json({ error: pageError.message }, { status: 500 })
+        if (!pageArticles?.length) break
+        const pageIds = pageArticles.map((article) => article.id as string)
+        const { data: tags, error: tagsError } = await supabase
+          .from('article_client_tags')
+          .select('article_id, cita_cliente')
+          .in('article_id', pageIds)
+          .in('monitoring_status', statuses)
+        if (tagsError) return NextResponse.json({ error: tagsError.message }, { status: 500 })
+        // cita_cliente é NULLABLE (018): null conta como setor, igual ao
+        // `.or('cita_cliente.is.null,cita_cliente.eq.false')` do ramo com cliente.
+        const okIds = new Set(
+          (tags || [])
+            .filter((tag) => (citaCliente === null ? true : citaCliente ? tag.cita_cliente === true : (tag.cita_cliente ?? false) === false))
+            .map((tag) => tag.article_id as string)
+        )
+        for (const article of pageArticles) {
+          if (okIds.has(article.id as string)) matched.push(article as { id: string })
+        }
+        if (pageArticles.length < SCAN_PAGE) break
+      }
+      const orderedIds = matched.slice(offset, offset + limit).map((article) => article.id)
       if (!orderedIds.length) {
         return NextResponse.json({
           items: [],
@@ -266,7 +300,7 @@ export async function GET(req: Request) {
           },
         ]
       })
-      // Sem contagem exata nem estimada do planejador (a RPC só devolve a
+      // Sem contagem exata nem estimada do planejador (a varredura só sabe a
       // página pedida): "≈" honesto, no mesmo padrão que a tela já usa.
       const hasMore = items.length === limit
       return NextResponse.json({
