@@ -11,12 +11,16 @@ const PAGE_TIMEOUT_MS = 20_000
 /** Rotas de leitura que sustentam as telas. Falhar aqui é tela em branco para o usuário. */
 const PAGE_ROUTES = ['/api/dashboard?days=30', '/api/panel/hero-counts', '/api/articles?paginated=true&limit=5', '/api/agenda', '/api/clients']
 /** Funções do banco que sustentam Painel e Notícias. Ausente (PGRST202) ou lenta = tela quebrada. */
-const RPC_CHECKS: Array<{ name: string; args: Record<string, unknown> }> = [
-  { name: 'dashboard_client_counts', args: { p_start: new Date(0).toISOString(), p_previous_start: new Date(0).toISOString() } },
-  { name: 'news_hero_counts', args: { p_start: new Date(0).toISOString() } },
+const RPC_CHECKS: Array<{ name: string; buildArgs: () => Record<string, unknown> }> = [
+  // Janela curta (últimas 24h, não desde sempre): a checagem não pode custar
+  // o mesmo que a tela.
+  { name: 'dashboard_client_counts', buildArgs: () => { const start = new Date(Date.now() - 86_400_000).toISOString(); return { p_start: start, p_previous_start: start } } },
+  { name: 'news_hero_counts', buildArgs: () => ({ p_start: new Date(Date.now() - 86_400_000).toISOString() }) },
   // 062: sem esta função, a lista de notícias sem cliente volta ao JOIN que
-  // deu "canceling statement due to statement timeout" em 17/11.
-  { name: 'relevant_article_ids', args: { p_cutoff: new Date(0).toISOString(), p_before: null, p_statuses: ['confirmado'], p_cita_cliente: null, p_limit: 1, p_offset: 0 } },
+  // deu "canceling statement due to statement timeout" em 17/11. Tipagem
+  // própria (não timestamp em todo argumento, como os dois acima) —
+  // precisa de args explícitos, não do substituto genérico abaixo.
+  { name: 'relevant_article_ids', buildArgs: () => ({ p_cutoff: new Date(Date.now() - 86_400_000).toISOString(), p_before: null, p_statuses: ['confirmado'], p_cita_cliente: null, p_limit: 1, p_offset: 0 }) },
 ]
 /** Dia útil sem nenhuma matéria citando o cliente indica coleta furada, não silêncio da imprensa. */
 const CLIENT_SILENCE_HOURS = 30
@@ -72,8 +76,13 @@ export async function runHealthCheck(supabase: SupabaseClient, appUrl: string) {
     issues.push({ kind: 'health_ai_budget', severity: 'warning', title: 'Não foi possível ler o consumo da IA', details: { error: error instanceof Error ? error.message : String(error) } })
   }
 
+  // `estimated`, não `exact`: com o catch-up de 17/11 e o backlog de
+  // resolução ainda drenando (6 dígitos de linhas em 01/12), a contagem
+  // exata é cara mesmo com o índice parcial da 062 — e aqui é só limiar de
+  // aviso (2000), não um número que vai à tela. `exact` já derrubou esta
+  // checagem (`/api/internal/health` com `{ok:false,error:""}` em 30/11).
   const { count: pendingLinks, error: linksError } = await supabase
-    .from('articles').select('id', { count: 'exact', head: true })
+    .from('articles').select('id', { count: 'estimated', head: true })
     .like('url', 'https://news.google.com/%').is('resolved_url', null).lt('resolve_attempts', 3)
   if (linksError) throw new Error(linksError.message)
   if ((pendingLinks ?? 0) > 2000) issues.push({ kind: 'health_links', severity: 'warning', title: `${pendingLinks} links do Google News ainda sem URL real`, details: { pending: pendingLinks } })
@@ -85,10 +94,7 @@ export async function runHealthCheck(supabase: SupabaseClient, appUrl: string) {
   if (agendaDays > 45) issues.push({ kind: 'health_agenda', severity: 'warning', title: 'Agenda da ANTAQ sem boletim novo há mais de 45 dias', details: { last_checked: agenda?.checked_at ?? null } })
 
   for (const check of RPC_CHECKS) {
-    // Janela curta (últimas 24h) para a checagem não custar o mesmo que a tela.
-    const recent = new Date(Date.now() - 86_400_000).toISOString()
-    const args = Object.fromEntries(Object.keys(check.args).map((key) => [key, recent]))
-    const { error } = await supabase.rpc(check.name, args)
+    const { error } = await supabase.rpc(check.name, check.buildArgs())
     if (error) {
       issues.push({ kind: 'health_rpc', severity: 'critical', title: `Função ${check.name} falhou (${error.code}): ${error.code === 'PGRST202' ? 'não existe no banco ou o cache não recarregou' : error.message}`, details: { path: check.name, code: error.code } })
     }
