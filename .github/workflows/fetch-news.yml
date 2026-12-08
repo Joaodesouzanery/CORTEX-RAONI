@@ -15,11 +15,21 @@ name: Fetch news
 # 'pendente' após 90s (src/app/api/fetch-runs/[id]/process/route.ts). Repetir o
 # mesmo lote é idempotente — por isso agora falha de lote é tentada de novo, e
 # só três falhas SEGUIDAS desistem.
+#
+# DESLIGADO de novo em 08/12/2026: a conta Vercel (plano Hobby) estourou o
+# limite de uso justo de Fluid Active CPU e ficou com os deploys pausados até
+# 04/01/2027 — este workflow sozinho, 3x/dia, soma dezenas de chamadas pesadas
+# por execução (coleta + até 120 lotes de resolução de link). Decisão do dono:
+# voltar a gastar só quando ele clicar em "Buscar Notícias" (que chama a mesma
+# rota pública, /api/fetch-runs, sem depender deste workflow), enquanto ele
+# resolve o plano pago. `workflow_dispatch` continua disponível para rodar à
+# mão quando quiser — inclusive para os passos que o botão NÃO cobre
+# (resolução de link do Google News, imagem, enriquecimento, agenda ANTAQ,
+# checagem de saúde: nenhum deles roda mais sozinho enquanto isto ficar só em
+# workflow_dispatch).
 on:
-  # Religado em 31/10/2026, 3x/dia. Exige os secrets APP_URL e CRON_SECRET (ver chat/CRON-STATUS.md).
-  schedule:
-    # 07h, 12h e 18h em Brasília. Só coleta e regras: esses passos não chamam a Anthropic.
-    - cron: '0 10,15,21 * * *'
+  # schedule: (desligado 08/12/2026, ver nota acima)
+  #   - cron: '0 10,15,21 * * *' # 07h, 12h e 18h em Brasília
   workflow_dispatch:
     inputs:
       reclassify_archive:
