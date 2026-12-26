@@ -6,9 +6,16 @@ name: Watchdog (saúde)
 # Segredos usados: APP_URL; SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY (para
 # olhar o banco); RESEND_API_KEY, ALERTS_EMAIL_FROM e ALERTS_EMAIL_TO (e-mail,
 # opcional). Sem os do Supabase, o vigia avisa que não consegue olhar o banco.
+#
+# DESLIGADO em 08/12/2026, junto com o fetch-news.yml: a conta Vercel (Hobby)
+# estourou o limite de uso justo de Fluid Active CPU e ficou com os deploys
+# pausados até 04/01/2027. Decisão explícita do dono (avisado que isto corta
+# o próprio propósito do vigia — saber sozinho quando algo para): zero
+# consumo automático até ele resolver o plano pago. `workflow_dispatch`
+# continua disponível para rodar à mão.
 on:
-  schedule:
-    - cron: '23 */3 * * *' # a cada 3 h, fora do minuto 0 (fila do GitHub)
+  # schedule: (desligado 08/12/2026, ver nota acima)
+  #   - cron: '23 */3 * * *' # a cada 3 h, fora do minuto 0 (fila do GitHub)
   workflow_dispatch:
 
 permissions:
